@@ -25,21 +25,35 @@ import {
   Layers,
   ArrowRight,
   Plus,
-  X
+  X,
+  Eye,
+  Pencil
 } from 'lucide-react';
-import { ERDSchema } from '../types/erd';
+import { ERDSchema, SqlView } from '../types/erd';
 import { 
   dbSimulator, 
   SimulatedTableInfo, 
+  SimulatedViewInfo,
   QueryExecutionResult, 
   SqlDiagnostic,
+  ViewMutationEvent,
   escapeIdent 
 } from '../utils/databaseSimulatorEngine';
+import { CompleteScriptConfig, CompleteScriptModal } from './CompleteScriptModal';
 
 interface DatabaseSimulatorProps {
   schema: ERDSchema;
+  views: SqlView[];
+  activeStepIndex?: number;
   onBackToDiagram: () => void;
   onReRunSimulation: () => void;
+  onOpenViewModal: (options?: { viewId?: string; create?: boolean; initialSql?: string }) => void;
+  onDeleteView: (viewId: string) => void;
+  onSyncViewFromSql?: (mutation: ViewMutationEvent) => void;
+  pendingQueryViewName?: string | null;
+  onConsumedPendingQueryView?: () => void;
+  onFullScriptOpenChange?: (isOpen: boolean) => void;
+  onScriptConfigChange?: (config: CompleteScriptConfig) => void;
   isDark: boolean;
 }
 
@@ -52,13 +66,25 @@ interface SqlEditorTab {
 
 export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
   schema,
+  views,
+  activeStepIndex,
   onBackToDiagram,
   onReRunSimulation,
+  onOpenViewModal,
+  onDeleteView,
+  onSyncViewFromSql,
+  pendingQueryViewName,
+  onConsumedPendingQueryView,
+  onFullScriptOpenChange,
+  onScriptConfigChange,
   isDark,
 }) => {
   const [tablesInfo, setTablesInfo] = useState<SimulatedTableInfo[]>([]);
+  const [viewsInfo, setViewsInfo] = useState<SimulatedViewInfo[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
+  const [expandedViews, setExpandedViews] = useState<Record<string, boolean>>({});
+  const [confirmDeleteViewId, setConfirmDeleteViewId] = useState<string | null>(null);
   const [tableSearch, setTableSearch] = useState('');
   
   // Multi-tab SQL Console state
@@ -72,6 +98,8 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
   const [copiedResult, setCopiedResult] = useState(false);
   const [simulationLogs, setSimulationLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
+  const [showFullScript, setShowFullScript] = useState(false);
+  const [liveTableRows, setLiveTableRows] = useState<Record<string, Record<string, any>[]>>({});
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
@@ -84,7 +112,7 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
   // Live SQL syntax & schema validation
   const liveDiagnostic = useMemo<SqlDiagnostic>(() => {
     return dbSimulator.validateSql(sqlCode, schema);
-  }, [sqlCode, schema, tablesInfo]);
+  }, [sqlCode, schema, tablesInfo, viewsInfo]);
 
   const jumpToError = (diag: SqlDiagnostic) => {
     const el = textareaRef.current;
@@ -133,9 +161,11 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
   };
 
   // Initialize or re-read simulation state
-  const refreshSimulatorState = () => {
-    const info = dbSimulator.getTablesInfo(schema);
+  const refreshSimulatorState = (schemaOverride?: ERDSchema) => {
+    const activeSchema = schemaOverride || schema;
+    const info = dbSimulator.getTablesInfo(activeSchema);
     setTablesInfo(info);
+    setViewsInfo(dbSimulator.getViewsInfo(activeSchema));
     if (!selectedTableId && info.length > 0) {
       setSelectedTableId(info[0].id);
       // Expand first table by default
@@ -143,14 +173,29 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
     }
   };
 
+  // Initialize simulation DB once on mount (re-mounts cleanly on F5 via simulationKey)
   useEffect(() => {
-    // Run simulation initialization on mount
     const initRes = dbSimulator.init(schema);
     setSimulationLogs(initRes.log);
-    refreshSimulatorState();
+    refreshSimulatorState(schema);
 
-    // Default query: SELECT * from first table
-    if (schema.tables.length > 0) {
+    // Default query: pending view query or SELECT * from first table
+    if (pendingQueryViewName) {
+      const viewQuery = `SELECT * FROM ${escapeIdent(pendingQueryViewName)};`;
+      const res = dbSimulator.execute(viewQuery);
+      tabCounterRef.current = 1;
+      setSqlTabs([
+        {
+          id: 'tab_1',
+          title: pendingQueryViewName,
+          sql: viewQuery,
+          result: res,
+        },
+      ]);
+      setActiveTabId('tab_1');
+      cursorPosRef.current = { start: viewQuery.length, end: viewQuery.length };
+      onConsumedPendingQueryView?.();
+    } else if (schema.tables.length > 0) {
       const defaultQuery = `SELECT * FROM ${escapeIdent(schema.tables[0].name)};`;
       const res = dbSimulator.execute(defaultQuery);
       tabCounterRef.current = 1;
@@ -165,7 +210,51 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
       setActiveTabId('tab_1');
       cursorPosRef.current = { start: defaultQuery.length, end: defaultQuery.length };
     }
-  }, [schema]);
+  }, []);
+
+  // Refresh views metadata whenever views list changes without resetting open SQL tabs
+  useEffect(() => {
+    setViewsInfo(dbSimulator.getViewsInfo(schema));
+  }, [views]);
+
+  // Notify parent when full-screen Complete Script view opens/closes
+  useEffect(() => {
+    onFullScriptOpenChange?.(showFullScript);
+    return () => {
+      onFullScriptOpenChange?.(false);
+    };
+  }, [showFullScript, onFullScriptOpenChange]);
+
+  // If user requests querying a view while simulator is already open
+  useEffect(() => {
+    if (!pendingQueryViewName) return;
+    handleSelectFromTable(pendingQueryViewName);
+    onConsumedPendingQueryView?.();
+  }, [pendingQueryViewName]);
+
+  // Simulator-specific keyboard shortcuts: Alt+S (Script completo), Alt+K (Nueva pestaña), Alt+R (Reiniciar datos)
+  useEffect(() => {
+    const onSimKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        setLiveTableRows(dbSimulator.getAllTablesRows(schema));
+        setShowFullScript(true);
+      } else if (key === 'k') {
+        e.preventDefault();
+        handleAddTab();
+      } else if (key === 'r') {
+        e.preventDefault();
+        const res = dbSimulator.init(schema);
+        setSimulationLogs(res.log);
+        refreshSimulatorState();
+        if (sqlCode) handleExecute();
+      }
+    };
+    window.addEventListener('keydown', onSimKeyDown);
+    return () => window.removeEventListener('keydown', onSimKeyDown);
+  }, [schema, sqlCode]);
 
   // Tab management
   const handleAddTab = () => {
@@ -239,7 +328,12 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
         return [query, ...filtered].slice(0, 10);
       });
 
-      // Refresh table counts (e.g. after INSERT/UPDATE/DELETE/CREATE)
+      // Sync any CREATE [OR REPLACE] VIEW / DROP VIEW statements back to project views
+      if (result.success && result.viewMutations && result.viewMutations.length > 0 && onSyncViewFromSql) {
+        result.viewMutations.forEach(mut => onSyncViewFromSql(mut));
+      }
+
+      // Refresh table & view counts (e.g. after INSERT/UPDATE/DELETE/CREATE VIEW)
       refreshSimulatorState();
     }, 40);
   };
@@ -357,8 +451,16 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
   };
 
   const filteredTables = tablesInfo.filter(t => 
-    t.name.toLowerCase().includes(tableSearch.toLowerCase())
+    t.name.toLowerCase().includes(tableSearch.toLowerCase()) ||
+    t.columns.some(c => c.name.toLowerCase().includes(tableSearch.toLowerCase()))
   );
+
+  const filteredViews = viewsInfo.filter(v =>
+    v.name.toLowerCase().includes(tableSearch.toLowerCase()) ||
+    v.columns.some(c => c.toLowerCase().includes(tableSearch.toLowerCase()))
+  );
+
+  const isCurrentQuerySelectable = /^(?:--[^\n]*\n|\s|\/\*[\s\S]*?\*\/)*SELECT\b/i.test(sqlCode.trim());
 
   const totalFields = tablesInfo.reduce((acc, t) => acc + t.columns.length, 0);
   const totalRelations = schema.relationships.length;
@@ -370,8 +472,9 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={onBackToDiagram}
-            title="Volver a la vista del diagrama ERD (Esc)"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+            data-tooltip="Volver al diagrama ERD"
+            data-shortcut="Esc"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Volver al Diagrama</span>
@@ -396,12 +499,17 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
             </span>
             <span>•</span>
             <span className="flex items-center gap-1">
+              <Eye className="w-3.5 h-3.5 text-violet-500" />
+              <b className="text-slate-700 dark:text-slate-200">{viewsInfo.length}</b> vistas
+            </span>
+            <span>•</span>
+            <span className="flex items-center gap-1">
               <Layers className="w-3.5 h-3.5 text-blue-500" />
               <b className="text-slate-700 dark:text-slate-200">{totalFields}</b> campos
             </span>
             <span>•</span>
             <span className="flex items-center gap-1">
-              <Link2 className="w-3.5 h-3.5 text-violet-500" />
+              <Link2 className="w-3.5 h-3.5 text-cyan-500" />
               <b className="text-slate-700 dark:text-slate-200">{totalRelations}</b> relaciones
             </span>
           </div>
@@ -409,6 +517,32 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
 
         {/* Action CTAs */}
         <div className="flex items-center gap-2">
+          {/* Complete Timeline SQL Script Viewer button */}
+          <button
+            type="button"
+            onClick={() => {
+              setLiveTableRows(dbSimulator.getAllTablesRows(schema));
+              setShowFullScript(true);
+            }}
+            data-tooltip="Ver script SQL completo con línea de tiempo"
+            data-shortcut="Alt+S"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors cursor-pointer"
+          >
+            <FileCode className="w-3.5 h-3.5 text-amber-500" />
+            <span>Script completo</span>
+          </button>
+
+          {/* Manage / Create Views button */}
+          <button
+            onClick={() => onOpenViewModal({ create: viewsInfo.length === 0 })}
+            data-tooltip="Crear o modificar vistas SQL"
+            data-shortcut="Alt+V"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 hover:bg-violet-100 dark:hover:bg-violet-900/50 border border-violet-200 dark:border-violet-800 transition-colors cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5 text-violet-500" />
+            <span>Vistas</span>
+          </button>
+
           {/* Re-run / Reset simulation button */}
           <button
             onClick={() => {
@@ -417,8 +551,9 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
               refreshSimulatorState();
               if (sqlCode) handleExecute();
             }}
-            title="Reiniciar base de datos con los datos iniciales limpios"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors"
+            data-tooltip="Reiniciar datos simulados"
+            data-shortcut="Alt+R"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
             <span className="hidden sm:inline">Reiniciar Datos</span>
@@ -427,8 +562,9 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
           {/* Sync from ERD Button (F5) */}
           <button
             onClick={onReRunSimulation}
-            title="Recrear base de datos a partir de los cambios del diagrama ERD (F5)"
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors"
+            data-tooltip="Recrear base de datos desde el diagrama ERD"
+            data-shortcut="F5"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span>Re-ejecutar (F5)</span>
@@ -447,7 +583,7 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
                 type="text"
                 value={tableSearch}
                 onChange={e => setTableSearch(e.target.value)}
-                placeholder="Buscar tabla o campo..."
+                placeholder="Buscar tabla, vista o campo..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 outline-none focus:border-amber-500"
               />
             </div>
@@ -628,6 +764,189 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
                 );
               })
             )}
+
+            {/* SQL Views (Vistas) Section */}
+            <div className="pt-3 mt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Vistas ({viewsInfo.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenViewModal({ create: true })}
+                  title="Crear una nueva vista SQL"
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-600 hover:bg-violet-500 text-white transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Nueva Vista</span>
+                </button>
+              </div>
+
+              {filteredViews.length === 0 ? (
+                <div className="p-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-1.5">
+                  <p className="text-[11px] text-slate-400">
+                    {viewsInfo.length === 0
+                      ? 'No hay vistas creadas todavía.'
+                      : 'No se encontraron vistas con ese filtro.'}
+                  </p>
+                  {viewsInfo.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenViewModal({ create: true })}
+                      className="text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:underline"
+                    >
+                      + Crear primera vista
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredViews.map(view => {
+                  const isExpanded = !!expandedViews[view.id];
+                  return (
+                    <div
+                      key={view.id}
+                      className="rounded-xl border border-violet-200/80 dark:border-violet-900/60 bg-violet-50/20 dark:bg-violet-950/10 hover:border-violet-300 dark:hover:border-violet-700 transition-all"
+                    >
+                      <div
+                        onClick={() =>
+                          setExpandedViews(prev => ({ ...prev, [view.id]: !prev[view.id] }))
+                        }
+                        className="p-2.5 flex items-center justify-between cursor-pointer select-none gap-1"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          )}
+                          <Eye className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {view.name}
+                          </span>
+                          {view.error ? (
+                            <span
+                              title={view.error}
+                              className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400 shrink-0"
+                            >
+                              Error
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 shrink-0">
+                              {view.rowCount} fila{view.rowCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenViewModal({ viewId: view.id })}
+                            title={`Modificar vista ${view.name}`}
+                            className="p-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-violet-500 hover:text-white text-slate-600 dark:text-slate-300 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectFromTable(view.name)}
+                            title={`Consultar registros de la vista ${view.name}`}
+                            className="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-slate-100 dark:bg-slate-800 hover:bg-violet-500 hover:text-white text-slate-700 dark:text-slate-300 transition-colors"
+                          >
+                            SELECT
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="px-3 pb-3 pt-1.5 border-t border-violet-100 dark:border-violet-900/40 space-y-2.5">
+                          {view.description && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {view.description}
+                            </p>
+                          )}
+
+                          {view.columns.length > 0 && (
+                            <div>
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                                Columnas ({view.columns.length})
+                              </span>
+                              <div className="space-y-1">
+                                {view.columns.map(colName => (
+                                  <div
+                                    key={colName}
+                                    onDoubleClick={e => {
+                                      e.stopPropagation();
+                                      handleInsertFieldToEditor(colName);
+                                    }}
+                                    title={`Doble clic para añadir '${colName}' al editor SQL`}
+                                    className="px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/60 hover:bg-violet-50 dark:hover:bg-violet-950/40 hover:ring-1 hover:ring-violet-300 dark:hover:ring-violet-700 font-mono text-[11px] text-slate-800 dark:text-slate-200 cursor-pointer select-none transition-colors"
+                                  >
+                                    {colName}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <div>
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                              Definición SQL
+                            </span>
+                            <pre className="p-2 rounded bg-slate-900 text-amber-200 font-mono text-[10px] overflow-x-auto whitespace-pre-wrap">
+                              {view.sql}
+                            </pre>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1">
+                            <button
+                              type="button"
+                              onClick={() => onOpenViewModal({ viewId: view.id })}
+                              className="flex items-center gap-1 text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:underline"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Modificar vista</span>
+                            </button>
+
+                            {confirmDeleteViewId === view.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    dbSimulator.dropView(view.name);
+                                    onDeleteView(view.id);
+                                    setConfirmDeleteViewId(null);
+                                  }}
+                                  className="px-2 py-0.5 text-[10px] font-bold bg-rose-600 text-white rounded"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteViewId(null)}
+                                  className="px-1.5 py-0.5 text-[10px] text-slate-500 hover:underline"
+                                >
+                                  No
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteViewId(view.id)}
+                                className="flex items-center gap-1 text-[11px] text-rose-500 hover:underline"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Eliminar</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
 
           {/* Quick Logs Drawer Toggle */}
@@ -689,8 +1008,9 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
             <button
               type="button"
               onClick={handleAddTab}
-              title="Crear nueva pestaña SQL"
-              className="flex items-center gap-1 px-2 py-1 mb-0.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
+              data-tooltip="Crear nueva pestaña SQL"
+              data-shortcut="Alt+K"
+              className="flex items-center gap-1 px-2 py-1 mb-0.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-emerald-500" />
               <span className="text-[11px]">Nueva</span>
@@ -738,6 +1058,18 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
 
             {/* Run Action */}
             <div className="flex items-center gap-2 shrink-0">
+              {isCurrentQuerySelectable && (
+                <button
+                  type="button"
+                  onClick={() => onOpenViewModal({ create: true, initialSql: sqlCode })}
+                  title="Guardar esta consulta SELECT como una vista SQL reutilizable"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 hover:bg-violet-100 dark:hover:bg-violet-900/60 border border-violet-200 dark:border-violet-800 transition-colors"
+                >
+                  <Eye className="w-3.5 h-3.5 text-violet-500" />
+                  <span className="hidden md:inline">Guardar como Vista</span>
+                </button>
+              )}
+
               <button
                 onClick={() => {
                   setSqlCode('');
@@ -753,7 +1085,9 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
               <button
                 onClick={() => handleExecute()}
                 disabled={isExecuting}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50"
+                data-tooltip="Ejecutar consulta SQL"
+                data-shortcut="Ctrl+Enter"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Ejecutar SQL</span>
@@ -1064,6 +1398,17 @@ export const DatabaseSimulator: React.FC<DatabaseSimulatorProps> = ({
           )}
         </main>
       </div>
+
+      {/* Full-Screen Complete Timeline SQL Script View */}
+      <CompleteScriptModal
+        isOpen={showFullScript}
+        onClose={() => setShowFullScript(false)}
+        schema={schema}
+        activeStepIndex={activeStepIndex}
+        tableRows={liveTableRows}
+        isDark={isDark}
+        onConfigChange={onScriptConfigChange}
+      />
     </div>
   );
 };

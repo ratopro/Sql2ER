@@ -57,10 +57,12 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
   if (!isOpen) {
     return (
-      <div className="absolute left-1/2 -translate-x-1/2 bottom-4 z-20 select-none">
+      <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-20 select-none">
         <button
           onClick={onToggleOpen}
-          className="flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full shadow-lg text-xs font-semibold text-slate-800 dark:text-slate-200 hover:border-amber-500 hover:text-amber-500 transition-all group"
+          data-tooltip="Abrir Línea de Tiempo"
+          data-shortcut="Alt+L"
+          className="flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full shadow-lg text-xs font-semibold text-slate-800 dark:text-slate-200 hover:border-amber-500 hover:text-amber-500 transition-all group cursor-pointer"
         >
           <Clock className="w-4 h-4 text-amber-500" />
           <span>Línea de Tiempo: Paso {currentStep?.stepNumber ?? 0} ({currentStep?.version ?? 'V1.0'})</span>
@@ -71,7 +73,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
   }
 
   return (
-    <div className="absolute left-1/2 -translate-x-1/2 bottom-4 z-20 w-[92%] max-w-4xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-3 select-none flex flex-col gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-150">
+    <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-20 w-[92%] max-w-4xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-3 select-none flex flex-col gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-150">
       {/* Top Header of the Timeline Bar */}
       <div className="flex items-center justify-between gap-3 px-1">
         <div className="flex items-center gap-2">
@@ -113,8 +115,10 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
           <button
             onClick={onToggleOpen}
-            title="Minimizar línea de tiempo"
-            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+            data-tooltip="Minimizar Línea de Tiempo"
+            data-shortcut="Alt+L"
+            aria-label="Minimizar línea de tiempo"
+            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
           >
             <ChevronDown className="w-4 h-4" />
           </button>

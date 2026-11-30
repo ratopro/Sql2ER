@@ -109,9 +109,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm select-none">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl h-[82vh] max-h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
               <FileCode className="w-5 h-5" />
@@ -135,7 +135,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         {/* Tabs Bar */}
-        <div className="px-6 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           {/* Main Format Tabs */}
           <div className="flex items-center gap-1 p-1 bg-slate-200/60 dark:bg-slate-800 rounded-lg">
             <button
@@ -209,19 +209,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="flex-1 overflow-hidden p-6 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-hidden p-5 flex flex-col">
           {activeTab === 'json' ? (
-            <div className="flex flex-col h-full gap-4">
-              <div className="flex-1 relative border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-950 text-slate-100">
+            <div className="flex-1 min-h-0 flex flex-col gap-4">
+              <div className="flex-1 min-h-0 flex flex-col relative border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-950 text-slate-100">
                 <textarea
                   readOnly
+                  wrap="off"
                   value={jsonContent}
-                  className="w-full h-full p-4 font-mono text-xs bg-transparent resize-none outline-none overflow-auto"
+                  className="flex-1 min-h-0 w-full p-4 font-mono text-xs leading-relaxed bg-transparent resize-none outline-none overflow-scroll whitespace-pre select-text code-scrollbar"
                 />
               </div>
 
               {/* Import from JSON section */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col gap-2">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col gap-2 shrink-0">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Upload className="w-3.5 h-3.5 text-amber-500" />
                   Importar o Restaurar Esquema desde JSON
@@ -230,8 +231,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   value={jsonInput}
                   onChange={e => setJsonInput(e.target.value)}
                   placeholder="Pega aquí el JSON del esquema para restaurarlo..."
-                  rows={2}
-                  className="w-full text-xs font-mono p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none"
+                  rows={3}
+                  wrap="off"
+                  className="w-full text-xs font-mono p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none overflow-scroll whitespace-pre select-text code-scrollbar-light"
                 />
                 {importError && (
                   <p className="text-xs text-rose-500 font-medium">{importError}</p>
@@ -248,8 +250,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="flex-1 relative border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-950 text-slate-100">
-              <pre className="p-4 font-mono text-xs leading-relaxed overflow-auto h-full text-emerald-400 dark:text-emerald-300">
+            <div className="flex-1 min-h-0 flex flex-col relative border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-950 text-slate-100">
+              <pre className="flex-1 min-h-0 w-full p-4 font-mono text-xs leading-relaxed overflow-scroll whitespace-pre select-text code-scrollbar text-emerald-400 dark:text-emerald-300">
                 <code>{currentContent}</code>
               </pre>
             </div>
@@ -257,7 +259,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 flex items-center justify-between">
+        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 flex items-center justify-between shrink-0">
           <div className="text-xs text-slate-500">
             {schema.tables.length} tablas · {schema.relationships.length} relaciones
           </div>

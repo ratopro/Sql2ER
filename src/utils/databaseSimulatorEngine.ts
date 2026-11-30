@@ -1,5 +1,5 @@
 import alasql from 'alasql';
-import { ERDSchema, TableNode, Column, Relationship } from '../types/erd';
+import { ERDSchema, TableNode, Column, Relationship, SqlView } from '../types/erd';
 
 export interface SimulatedColumnInfo {
   name: string;
@@ -37,6 +37,24 @@ export interface SimulatedTableInfo {
   color?: string;
 }
 
+export interface SimulatedViewInfo {
+  id: string;
+  name: string;
+  sql: string;
+  description?: string;
+  columns: string[];
+  rowCount: number;
+  error?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ViewMutationEvent {
+  action: 'upsert' | 'drop';
+  name: string;
+  sql?: string;
+}
+
 export interface SqlDiagnostic {
   valid: boolean;
   severity: 'ok' | 'warning' | 'error';
@@ -62,6 +80,7 @@ export interface QueryExecutionResult {
   error?: string;
   diagnostic?: SqlDiagnostic;
   message?: string;
+  viewMutations?: ViewMutationEvent[];
 }
 
 // Convert user types to safe alasql in-memory SQL types
@@ -118,6 +137,22 @@ class DatabaseSimulatorEngine {
 
       // 2. Generate and insert realistic seed data
       this.seedInitialData(schema);
+
+      // 3. Create all defined SQL Views
+      if (Array.isArray(schema.views) && schema.views.length > 0) {
+        for (const view of schema.views) {
+          try {
+            const cleanBody = view.sql.trim().replace(/;+\s*$/, '');
+            if (!cleanBody) continue;
+            const safeViewName = escapeIdent(view.name);
+            alasql(`DROP VIEW IF EXISTS ${safeViewName};`);
+            alasql(`CREATE VIEW ${safeViewName} AS ${cleanBody};`);
+            this.log.push(`[OK] Vista '${view.name}' creada.`);
+          } catch (viewErr: any) {
+            this.log.push(`[ERROR] No se pudo crear la vista '${view.name}': ${viewErr?.message || String(viewErr)}`);
+          }
+        }
+      }
 
       this.isInitialized = true;
       return {
@@ -253,6 +288,164 @@ class DatabaseSimulatorEngine {
     }
   }
 
+  // Normalize CREATE OR REPLACE VIEW for AlaSQL parser while preserving exact line/column offsets
+  private normalizeViewSyntaxForParse(sql: string): string {
+    return sql
+      .replace(/\bCREATE(\s+)OR(\s+)REPLACE(\s+)VIEW\b/gi, (_, s1, s2, s3) => {
+        return `CREATE${' '.repeat(s1.length + 2 + s2.length + 7 + s3.length)}VIEW`;
+      })
+      .replace(/\bVIEW(\s+)IF(\s+)NOT(\s+)EXISTS\b/gi, (_, s1, s2, s3) => {
+        return `VIEW${' '.repeat(s1.length + 2 + s2.length + 3 + s3.length + 6)}`;
+      });
+  }
+
+  // Extract view mutations (CREATE [OR REPLACE] VIEW / DROP VIEW) and rewrite for AlaSQL execution
+  private prepareSqlForExecution(rawSql: string): { executableSql: string; viewMutations: ViewMutationEvent[] } {
+    const viewMutations: ViewMutationEvent[] = [];
+
+    // Collect CREATE [OR REPLACE] VIEW statements
+    const createViewRe = /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW(?:\s+IF\s+NOT\s+EXISTS)?\s+([`"\[]?[\w-]+[`"\]]?)\s+AS\s+([\s\S]*?)(?:;|$)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = createViewRe.exec(rawSql)) !== null) {
+      const name = m[1].replace(/^[`"\[]|[`"\]]$/g, '').trim();
+      const body = m[2].trim();
+      if (name && body) {
+        viewMutations.push({ action: 'upsert', name, sql: body });
+      }
+    }
+
+    // Collect DROP VIEW statements
+    const dropViewRe = /DROP\s+VIEW(?:\s+IF\s+EXISTS)?\s+([`"\[]?[\w-]+[`"\]]?)\s*(?:;|$)/gi;
+    while ((m = dropViewRe.exec(rawSql)) !== null) {
+      const name = m[1].replace(/^[`"\[]|[`"\]]$/g, '').trim();
+      if (name) {
+        viewMutations.push({ action: 'drop', name });
+      }
+    }
+
+    // Rewrite CREATE OR REPLACE VIEW <name> AS -> DROP VIEW IF EXISTS <name>; CREATE VIEW <name> AS
+    let executableSql = rawSql.replace(
+      /\bCREATE\s+OR\s+REPLACE\s+VIEW(?:\s+IF\s+NOT\s+EXISTS)?\s+([`"\[]?[\w-]+[`"\]]?)\s+AS\b/gi,
+      (_, viewIdent) => {
+        const clean = viewIdent.replace(/^[`"\[]|[`"\]]$/g, '').trim();
+        return `DROP VIEW IF EXISTS ${escapeIdent(clean)}; CREATE VIEW ${escapeIdent(clean)} AS`;
+      }
+    );
+
+    // Rewrite CREATE VIEW IF NOT EXISTS -> CREATE VIEW
+    executableSql = executableSql.replace(
+      /\bCREATE\s+VIEW\s+IF\s+NOT\s+EXISTS\s+/gi,
+      'CREATE VIEW '
+    );
+
+    return { executableSql, viewMutations };
+  }
+
+  // Ensure simulator is initialized (useful when previewing views from ERD tab)
+  public ensureInitialized(schema: ERDSchema) {
+    if (!this.isInitialized) {
+      this.init(schema);
+    } else {
+      this.currentSchema = schema;
+    }
+  }
+
+  // Create or update a SQL view directly in the in-memory simulation database
+  public createOrUpdateView(
+    name: string,
+    selectSql: string,
+    previousName?: string,
+    schema?: ERDSchema
+  ): {
+    success: boolean;
+    columns: string[];
+    rowCount: number;
+    error?: string;
+    diagnostic?: SqlDiagnostic;
+  } {
+    if (schema) {
+      this.ensureInitialized(schema);
+    }
+
+    const cleanName = name.trim().replace(/[`"'\s]/g, '');
+    const cleanBody = selectSql.trim().replace(/;+\s*$/, '');
+
+    if (!cleanName) {
+      return { success: false, columns: [], rowCount: 0, error: 'El nombre de la vista no puede estar vacío.' };
+    }
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(cleanName)) {
+      return {
+        success: false,
+        columns: [],
+        rowCount: 0,
+        error: 'El nombre de la vista debe comenzar con una letra o guion bajo y solo contener letras, números y guiones bajos.',
+      };
+    }
+    if (!cleanBody) {
+      return { success: false, columns: [], rowCount: 0, error: 'La consulta SELECT de la vista no puede estar vacía.' };
+    }
+
+    const diag = this.validateSql(cleanBody, schema || this.currentSchema || undefined);
+    if (!diag.valid && diag.severity === 'error') {
+      return {
+        success: false,
+        columns: [],
+        rowCount: 0,
+        error: `Línea ${diag.line}, Columna ${diag.column}: ${diag.message}`,
+        diagnostic: diag,
+      };
+    }
+
+    try {
+      alasql(`USE ${DB_NAME};`);
+      if (previousName && previousName.toLowerCase() !== cleanName.toLowerCase()) {
+        alasql(`DROP VIEW IF EXISTS ${escapeIdent(previousName)};`);
+      }
+      alasql(`DROP VIEW IF EXISTS ${escapeIdent(cleanName)};`);
+      alasql(`CREATE VIEW ${escapeIdent(cleanName)} AS ${cleanBody};`);
+
+      // Verify by querying the view
+      const rows = alasql(`SELECT * FROM ${escapeIdent(cleanName)};`);
+      const arr = Array.isArray(rows) ? rows : [];
+      const columns = arr.length > 0 && typeof arr[0] === 'object' && arr[0] !== null
+        ? Object.keys(arr[0])
+        : [];
+
+      return {
+        success: true,
+        columns,
+        rowCount: arr.length,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        columns: [],
+        rowCount: 0,
+        error: err?.message || String(err),
+        diagnostic: diag && !diag.valid ? diag : undefined,
+      };
+    }
+  }
+
+  // Drop a view from the in-memory simulation database
+  public dropView(name: string): boolean {
+    try {
+      alasql(`USE ${DB_NAME};`);
+      alasql(`DROP VIEW IF EXISTS ${escapeIdent(name)};`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Preview a view's SELECT query without persisting it
+  public previewViewQuery(selectSql: string, schema?: ERDSchema): QueryExecutionResult {
+    if (schema) {
+      this.ensureInitialized(schema);
+    }
+    return this.execute(selectSql);
+  }
+
   // Execute arbitrary SQL statement(s) written by the user
   public execute(rawSql: string): QueryExecutionResult {
     const startTime = performance.now();
@@ -275,8 +468,10 @@ class DatabaseSimulatorEngine {
       // Ensure we are using our simulation database
       alasql(`USE ${DB_NAME};`);
 
+      const { executableSql, viewMutations } = this.prepareSqlForExecution(query);
+
       // Execute query
-      const result = alasql(query);
+      const result = alasql(executableSql);
       const executionTimeMs = Math.round((performance.now() - startTime) * 100) / 100;
 
       // Handle multi-statement array or single statement
@@ -285,9 +480,43 @@ class DatabaseSimulatorEngine {
         finalResult = result[result.length - 1];
       }
 
+      // Check if the final statement in the script is a CREATE [OR REPLACE] VIEW or DROP VIEW
+      const nonEmptyStmts = query
+        .split(';')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const lastStmt = nonEmptyStmts[nonEmptyStmts.length - 1] || query;
+      const upper = query.toUpperCase();
+      const isLastStmtViewDdl =
+        viewMutations.length > 0 &&
+        (/^(?:--[^\n]*\n|\s|\/\*[\s\S]*?\*\/)*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b/i.test(lastStmt) ||
+          /^(?:--[^\n]*\n|\s|\/\*[\s\S]*?\*\/)*DROP\s+VIEW\b/i.test(lastStmt));
+
+      if (isLastStmtViewDdl) {
+        const lastMut = viewMutations[viewMutations.length - 1];
+        const action = lastMut.action === 'upsert'
+          ? `Vista '${lastMut.name}' creada/actualizada correctamente en la base de datos simulada.`
+          : `Vista '${lastMut.name}' eliminada de la base de datos simulada.`;
+        return {
+          success: true,
+          query,
+          isSelect: false,
+          columns: [],
+          rows: [],
+          rowCount: 0,
+          executionTimeMs,
+          message: `${action} Tiempo: ${executionTimeMs} ms.`,
+          viewMutations,
+        };
+      }
+
       // Determine if result is tabular (SELECT)
-      if (Array.isArray(finalResult)) {
-        const rows = finalResult;
+      const isTabularArray =
+        Array.isArray(finalResult) &&
+        (finalResult.length === 0 || (typeof finalResult[0] === 'object' && finalResult[0] !== null));
+
+      if (isTabularArray && Array.isArray(finalResult)) {
+        const rows: any[] = finalResult;
         const columns = rows.length > 0 && typeof rows[0] === 'object' && rows[0] !== null
           ? Object.keys(rows[0])
           : [];
@@ -301,16 +530,18 @@ class DatabaseSimulatorEngine {
           rowCount: rows.length,
           executionTimeMs,
           message: `${rows.length} fila${rows.length === 1 ? '' : 's'} devuelta${rows.length === 1 ? '' : 's'} en ${executionTimeMs} ms.`,
+          viewMutations: viewMutations.length > 0 ? viewMutations : undefined,
         };
       }
 
       // Non-SELECT (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER)
       const affected = typeof finalResult === 'number' ? finalResult : undefined;
-      const upper = query.toUpperCase();
       let action = 'Instrucción ejecutada con éxito.';
       if (upper.startsWith('INSERT')) action = `Registro insertado correctamente (${affected !== undefined ? affected : 1} fila afectada).`;
       else if (upper.startsWith('UPDATE')) action = `Registros actualizados (${affected !== undefined ? affected : 1} filas afectadas).`;
       else if (upper.startsWith('DELETE')) action = `Registros eliminados (${affected !== undefined ? affected : 1} filas afectadas).`;
+      else if (/^CREATE\s+(OR\s+REPLACE\s+)?VIEW\b/i.test(query)) action = 'Vista creada/modificada correctamente en la base de datos simulada.';
+      else if (/^DROP\s+VIEW\b/i.test(query)) action = 'Vista eliminada de la simulación.';
       else if (upper.startsWith('CREATE TABLE')) action = 'Tabla creada correctamente en la base de datos simulada.';
       else if (upper.startsWith('DROP TABLE')) action = 'Tabla eliminada de la simulación.';
       else if (upper.startsWith('ALTER TABLE')) action = 'Estructura de tabla modificada.';
@@ -325,6 +556,7 @@ class DatabaseSimulatorEngine {
         affectedRows: affected,
         executionTimeMs,
         message: `${action} Tiempo: ${executionTimeMs} ms.`,
+        viewMutations: viewMutations.length > 0 ? viewMutations : undefined,
       };
     } catch (err: any) {
       const executionTimeMs = Math.round((performance.now() - startTime) * 100) / 100;
@@ -770,15 +1002,16 @@ class DatabaseSimulatorEngine {
     const lexErr = this.checkLexicalBalance(rawSql);
     if (lexErr) return lexErr;
 
-    // 2. Full SQL grammar parse via alasql
+    // 2. Full SQL grammar parse via alasql (normalizing CREATE OR REPLACE VIEW while preserving offsets)
+    const parseableSql = this.normalizeViewSyntaxForParse(rawSql);
     let ast: any;
     try {
-      ast = alasql.parse(rawSql);
+      ast = alasql.parse(parseableSql);
     } catch (err: any) {
       return this.parseAlasqlSyntaxError(rawSql, err?.message || String(err));
     }
 
-    // 3. Schema-aware checks (tables & columns)
+    // 3. Schema-aware checks (tables, views & columns)
     const s = schema || this.currentSchema;
     const knownTables = new Map<string, { realName: string; columns: Set<string>; columnNames: string[] }>();
 
@@ -790,9 +1023,18 @@ class DatabaseSimulatorEngine {
           columnNames: t.columns.map(c => c.name),
         });
       }
+      for (const v of s.views || []) {
+        if (!knownTables.has(v.name.toLowerCase())) {
+          knownTables.set(v.name.toLowerCase(), {
+            realName: v.name,
+            columns: new Set(),
+            columnNames: [],
+          });
+        }
+      }
     }
 
-    // Include any tables created dynamically in memory
+    // Include any tables or views created dynamically in memory
     try {
       const liveTables = (alasql as any).databases?.[DB_NAME]?.tables;
       if (liveTables) {
@@ -816,7 +1058,25 @@ class DatabaseSimulatorEngine {
     if (knownTables.size > 0 && Array.isArray(ast?.statements)) {
       const allTableNames = Array.from(knownTables.values()).map(v => v.realName);
 
-      for (const stmt of ast.statements) {
+      // Expand CREATE VIEW statements so we validate their inner SELECT body and register the view
+      const statementsToValidate: any[] = [];
+      for (const rawStmt of ast.statements) {
+        if (!rawStmt || typeof rawStmt !== 'object') continue;
+        if (rawStmt.view === true && rawStmt.table?.tableid) {
+          if (rawStmt.select) {
+            statementsToValidate.push(rawStmt.select);
+          }
+          knownTables.set(rawStmt.table.tableid.toLowerCase(), {
+            realName: rawStmt.table.tableid,
+            columns: new Set(),
+            columnNames: [],
+          });
+          continue;
+        }
+        statementsToValidate.push(rawStmt);
+      }
+
+      for (const stmt of statementsToValidate) {
         if (!stmt || typeof stmt !== 'object') continue;
 
         const isCreateTable = Array.isArray(stmt.columns) && stmt.columns.some((c: any) => typeof c?.dbtypeid === 'string');
@@ -829,6 +1089,11 @@ class DatabaseSimulatorEngine {
               columnNames: newCols,
             });
           }
+          continue;
+        }
+
+        // Skip DROP VIEW / DROP TABLE checks
+        if (stmt.ifexists !== undefined && !stmt.from && !stmt.into && !stmt.columns && !stmt.updates) {
           continue;
         }
 
@@ -852,7 +1117,7 @@ class DatabaseSimulatorEngine {
           stmtTables.push({ name: stmt.table.tableid });
         }
 
-        // Verify referenced tables exist
+        // Verify referenced tables/views exist
         for (const ref of stmtTables) {
           if (!knownTables.has(ref.name.toLowerCase())) {
             const pos = this.findIdentifierPosition(rawSql, ref.name);
@@ -861,10 +1126,10 @@ class DatabaseSimulatorEngine {
               valid: false,
               severity: 'error',
               ...pos,
-              message: `La tabla '${ref.name}' no existe en la base de datos simulada.`,
+              message: `La tabla o vista '${ref.name}' no existe en la base de datos simulada.`,
               hint: suggestion
                 ? `¿Quisiste decir '${suggestion}'?`
-                : `Tablas disponibles: ${allTableNames.join(', ')}.`,
+                : `Tablas/vistas disponibles: ${allTableNames.join(', ')}.`,
             };
           }
         }
@@ -1090,6 +1355,80 @@ class DatabaseSimulatorEngine {
     }
 
     return tablesInfo;
+  }
+
+  // Read live rows from all tables currently loaded in the in-memory simulator
+  public getAllTablesRows(schema?: ERDSchema): Record<string, Record<string, any>[]> {
+    const s = schema || this.currentSchema;
+    const rowsByTable: Record<string, Record<string, any>[]> = {};
+    if (!s) return rowsByTable;
+
+    try {
+      alasql(`USE ${DB_NAME};`);
+    } catch {
+      // ignore
+    }
+
+    const currentDb = (alasql as any).databases?.[DB_NAME];
+    for (const table of s.tables) {
+      try {
+        if (Array.isArray(currentDb?.tables?.[table.name]?.data)) {
+          rowsByTable[table.name] = currentDb.tables[table.name].data.map((r: any) => ({ ...r }));
+        } else {
+          const res = alasql(`SELECT * FROM ${escapeIdent(table.name)};`);
+          rowsByTable[table.name] = Array.isArray(res) ? res.map((r: any) => ({ ...r })) : [];
+        }
+      } catch {
+        rowsByTable[table.name] = [];
+      }
+    }
+
+    return rowsByTable;
+  }
+
+  // Get current state of SQL Views with live columns and row counts
+  public getViewsInfo(schema?: ERDSchema): SimulatedViewInfo[] {
+    const s = schema || this.currentSchema;
+    const schemaViews = s?.views || [];
+    const results: SimulatedViewInfo[] = [];
+
+    try {
+      alasql(`USE ${DB_NAME};`);
+    } catch {
+      // ignore
+    }
+
+    for (const view of schemaViews) {
+      let columns: string[] = [];
+      let rowCount = 0;
+      let error: string | undefined;
+
+      try {
+        const res = alasql(`SELECT * FROM ${escapeIdent(view.name)};`);
+        if (Array.isArray(res)) {
+          rowCount = res.length;
+          if (res.length > 0 && typeof res[0] === 'object' && res[0] !== null) {
+            columns = Object.keys(res[0]);
+          }
+        }
+      } catch (err: any) {
+        error = err?.message || String(err);
+      }
+
+      results.push({
+        id: view.id,
+        name: view.name,
+        sql: view.sql,
+        description: view.description,
+        columns,
+        rowCount,
+        error,
+        createdAt: view.createdAt,
+        updatedAt: view.updatedAt,
+      });
+    }
+
+    return results;
   }
 
   // Pre-built queries based on actual tables and relationships

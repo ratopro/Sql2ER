@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { FrameNode, FrameBorderStyle } from '../types/erd';
-import { Trash2, Palette, Check, Ban } from 'lucide-react';
+import { Trash2, Palette, Check, Ban, Database, Group } from 'lucide-react';
 import { ResizeHandles, ResizeHandle } from './ResizeHandles';
 
 interface FrameCardProps {
@@ -12,6 +12,9 @@ interface FrameCardProps {
   onStartResize?: (handle: ResizeHandle, e: React.MouseEvent) => void;
   isOpenStyleMenu?: boolean;
   onToggleStyleMenu?: (open: boolean) => void;
+  tableCount?: number;
+  isActiveDatabase?: boolean;
+  isGroupHighlighted?: boolean;
 }
 
 const BORDER_COLORS = [
@@ -55,7 +58,11 @@ export const FrameCard: React.FC<FrameCardProps> = ({
   onStartResize,
   isOpenStyleMenu,
   onToggleStyleMenu,
+  tableCount,
+  isActiveDatabase = false,
+  isGroupHighlighted = false,
 }) => {
+  const isDatabasePanel = !!frame.databaseId;
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState(frame.title);
   const [showStyleMenu, setShowStyleMenu] = useState(false);
@@ -99,7 +106,7 @@ export const FrameCard: React.FC<FrameCardProps> = ({
   const currentBorderColor = frame.borderColor || themeFallback?.border || '#94a3b8';
   const currentBgColor = frame.bgColor ?? themeFallback?.bg ?? 'rgba(148, 163, 184, 0.06)';
   const currentBorderWidth = frame.borderWidth ?? 2;
-  const currentBorderStyle = frame.borderStyle || 'dashed';
+  const currentBorderStyle = frame.borderStyle || (isDatabasePanel ? 'solid' : 'dashed');
 
   return (
     <div
@@ -113,11 +120,15 @@ export const FrameCard: React.FC<FrameCardProps> = ({
         borderStyle: currentBorderStyle,
         backgroundColor: currentBgColor,
       }}
-      className={`absolute left-0 top-0 rounded-2xl pointer-events-auto select-none transition-all group/frame group/resizable ${
+      className={`absolute left-0 top-0 rounded-2xl pointer-events-auto select-none transition-shadow group/frame group/resizable ${
         isMenuOpen
           ? 'ring-2 ring-amber-500/80 shadow-lg z-[100]'
           : isSelected
           ? 'ring-2 ring-amber-500/80 shadow-lg z-0'
+          : isGroupHighlighted
+          ? 'ring-2 ring-indigo-400/80 shadow-md z-0'
+          : isDatabasePanel && isActiveDatabase
+          ? 'shadow-sm z-0'
           : 'hover:shadow-sm z-0'
       }`}
     >
@@ -129,19 +140,51 @@ export const FrameCard: React.FC<FrameCardProps> = ({
         />
       )}
 
+      {/* Subtle empty-state guide for empty Database Panels */}
+      {isDatabasePanel && tableCount === 0 && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-6 text-center">
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center mb-2 opacity-70"
+            style={{ backgroundColor: `${currentBorderColor}20`, color: currentBorderColor }}
+          >
+            <Database className="w-5 h-5" />
+          </div>
+          <p className="text-xs font-bold text-slate-600 dark:text-slate-300 font-mono">
+            {frame.title}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
+            Panel de base de datos • Selecciona <span className="font-semibold">Nueva Tabla (T)</span> y haz clic aquí para añadir tablas. El panel se ajustará automáticamente a su contenido.
+          </p>
+        </div>
+      )}
+
       {/* Title & Controls tab top left */}
       <div 
         ref={menuRef}
         onClick={e => e.stopPropagation()}
-        className={`absolute -top-8 left-2 flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-lg px-2.5 py-1 shadow-md text-xs ${
-          isMenuOpen ? 'z-[100] ring-1 ring-amber-500' : 'z-20'
+        className={`absolute -top-8 left-2 flex items-center gap-1.5 bg-white dark:bg-slate-900 border rounded-t-lg px-2.5 py-1 shadow-md text-xs ${
+          isMenuOpen
+            ? 'z-[100] ring-1 ring-amber-500 border-slate-200 dark:border-slate-800'
+            : isDatabasePanel && isActiveDatabase
+            ? 'z-20 border-amber-400 dark:border-amber-600'
+            : 'z-20 border-slate-200 dark:border-slate-800'
         }`}
       >
-        {/* Border color indicator dot */}
-        <div 
-          className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs border border-black/10" 
-          style={{ backgroundColor: currentBorderColor }} 
-        />
+        {isDatabasePanel ? (
+          <span
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold text-white shrink-0"
+            style={{ backgroundColor: currentBorderColor }}
+            title="Panel contenedor de Base de Datos"
+          >
+            <Database className="w-3 h-3" />
+            <span>BD</span>
+          </span>
+        ) : (
+          <div 
+            className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs border border-black/10" 
+            style={{ backgroundColor: currentBorderColor }} 
+          />
+        )}
 
         {isEditingTitle ? (
           <input
@@ -155,7 +198,7 @@ export const FrameCard: React.FC<FrameCardProps> = ({
               if (e.key === 'Escape') setIsEditingTitle(false);
             }}
             onClick={e => e.stopPropagation()}
-            className="text-xs font-bold text-slate-800 dark:text-slate-200 bg-transparent outline-none w-36"
+            className="text-xs font-bold text-slate-800 dark:text-slate-200 bg-transparent outline-none w-36 font-mono"
           />
         ) : (
           <span
@@ -163,10 +206,27 @@ export const FrameCard: React.FC<FrameCardProps> = ({
               e.stopPropagation();
               setIsEditingTitle(true);
             }}
-            title="Doble clic para renombrar marco"
-            className="text-xs font-bold text-slate-700 dark:text-slate-300 tracking-wide cursor-text max-w-[150px] truncate"
+            title={isDatabasePanel ? 'Doble clic para renombrar base de datos' : 'Doble clic para renombrar marco'}
+            className={`text-xs font-bold text-slate-700 dark:text-slate-300 tracking-wide cursor-text max-w-[160px] truncate ${
+              isDatabasePanel ? 'font-mono' : ''
+            }`}
           >
             {frame.title}
+          </span>
+        )}
+
+        {isDatabasePanel && typeof tableCount === 'number' && (
+          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+            {tableCount} {tableCount === 1 ? 'tabla' : 'tablas'}
+          </span>
+        )}
+
+        {frame.groupId && (
+          <span
+            title="Panel agrupado (se mueve junto con el resto del grupo)"
+            className="flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0"
+          >
+            <Group className="w-3 h-3" />
           </span>
         )}
 
@@ -353,23 +413,29 @@ export const FrameCard: React.FC<FrameCardProps> = ({
 
         {isSelected && (
           <span 
-            title="Mantén presionada la tecla Ctrl al arrastrar el marco para mover también las tablas y notas de su interior"
+            title={
+              isDatabasePanel
+                ? 'Este panel se ajusta automáticamente a las tablas de su base de datos y las mueve consigo al arrastrarlo'
+                : 'Mantén presionada la tecla Ctrl al arrastrar el marco para mover también las tablas y notas de su interior'
+            }
             className="text-[9px] text-amber-700 dark:text-amber-300 font-medium px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 hidden sm:inline-block"
           >
-            Ctrl + arrastrar: mover contenidos
+            {isDatabasePanel ? 'Auto-ajuste activo • Arrastra con tablas' : 'Ctrl + arrastrar: mover contenidos'}
           </span>
         )}
 
-        <button
-          onClick={e => {
-            e.stopPropagation();
-            onDelete(frame.id);
-          }}
-          title="Eliminar marco"
-          className="p-0.5 text-slate-400 hover:text-rose-500 rounded transition-colors opacity-0 group-hover/frame:opacity-100"
-        >
-          <Trash2 className="w-3 h-3" />
-        </button>
+        {!isDatabasePanel && (
+          <button
+            onClick={e => {
+              e.stopPropagation();
+              onDelete(frame.id);
+            }}
+            title="Eliminar marco"
+            className="p-0.5 text-slate-400 hover:text-rose-500 rounded transition-colors opacity-0 group-hover/frame:opacity-100"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        )}
       </div>
     </div>
   );

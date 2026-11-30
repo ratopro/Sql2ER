@@ -144,7 +144,7 @@ export const Minimap: React.FC<MinimapProps> = ({
       ref={mapRef}
       onMouseDown={handleMapMouseDown}
       style={{ width: MAP_W, height: MAP_H }}
-      className={`absolute right-4 bottom-16 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden select-none transition-shadow ${
+      className={`absolute right-6 bottom-[4.5rem] z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden select-none transition-shadow ${
         isDraggingViewport ? 'cursor-grabbing ring-2 ring-amber-500/50 shadow-2xl' : 'cursor-crosshair'
       }`}
       title="Minimapa: Arrastra el recuadro amarillo para mover el lienzo"

@@ -31,12 +31,14 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
   const percentage = Math.round(zoom * 100);
 
   return (
-    <div className="absolute right-4 bottom-4 z-20 flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-lg select-none text-slate-700 dark:text-slate-300">
+    <div className="absolute right-6 bottom-6 z-20 flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-lg select-none text-slate-700 dark:text-slate-300">
       {/* Canvas Zoom Section */}
       <button
         onClick={onZoomOut}
-        title="Reducir zoom de lienzo (-)"
-        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        data-tooltip="Alejar lienzo"
+        data-shortcut="-"
+        aria-label="Alejar lienzo"
+        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <Minus className="w-3.5 h-3.5" />
       </button>
@@ -44,8 +46,10 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
       {/* Percentage click to 100% */}
       <button
         onClick={onResetZoom}
-        title="Restablecer zoom de lienzo al 100%"
-        className="px-2 py-1 text-xs font-mono font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors tabular-nums min-w-[50px] text-center"
+        data-tooltip="Restablecer zoom al 100%"
+        data-shortcut="0"
+        aria-label="Restablecer zoom al 100%"
+        className="px-2 py-1 text-xs font-mono font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors tabular-nums min-w-[50px] text-center cursor-pointer"
       >
         {percentage}%
       </button>
@@ -53,8 +57,10 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
       {/* Zoom in */}
       <button
         onClick={onZoomIn}
-        title="Aumentar zoom de lienzo (+)"
-        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        data-tooltip="Acercar lienzo"
+        data-shortcut="+"
+        aria-label="Acercar lienzo"
+        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <Plus className="w-3.5 h-3.5" />
       </button>
@@ -64,16 +70,20 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
       {/* Text Size Scale Section (Ctrl + / Ctrl -) */}
       <button
         onClick={onDecreaseFontSize}
-        title="Reducir texto de la app (Ctrl + -)"
-        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        data-tooltip="Reducir texto global"
+        data-shortcut="Ctrl+-"
+        aria-label="Reducir texto global"
+        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <span className="text-[10px] font-mono font-bold">A-</span>
       </button>
 
       <button
         onClick={onResetFontSize}
-        title="Tamaño de texto: clic para restablecer al 100% (Ctrl + 0)"
-        className={`px-1.5 py-1 text-xs font-mono font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors tabular-nums flex items-center gap-1 ${
+        data-tooltip="Restablecer texto al 100%"
+        data-shortcut="Ctrl+0"
+        aria-label="Restablecer texto al 100%"
+        className={`px-1.5 py-1 text-xs font-mono font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors tabular-nums flex items-center gap-1 cursor-pointer ${
           fontSizePercent !== 100 ? 'text-amber-600 dark:text-amber-400 font-bold' : ''
         }`}
       >
@@ -83,8 +93,10 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
 
       <button
         onClick={onIncreaseFontSize}
-        title="Aumentar texto de la app (Ctrl + +)"
-        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        data-tooltip="Aumentar texto global"
+        data-shortcut="Ctrl++"
+        aria-label="Aumentar texto global"
+        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <span className="text-[10px] font-mono font-bold">A+</span>
       </button>
@@ -94,8 +106,10 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
       {/* Fit to content */}
       <button
         onClick={onFitToScreen}
-        title="Ajustar diagrama a la pantalla"
-        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+        data-tooltip="Ajustar diagrama a la pantalla"
+        data-shortcut="Shift+1"
+        aria-label="Ajustar diagrama a la pantalla"
+        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <Maximize2 className="w-3.5 h-3.5" />
       </button>
@@ -103,8 +117,10 @@ export const ZoomBar: React.FC<ZoomBarProps> = ({
       {/* Minimap toggle */}
       <button
         onClick={onToggleMinimap}
-        title={showMinimap ? "Ocultar minimapa" : "Mostrar minimapa"}
-        className={`p-1.5 rounded-lg transition-colors ${
+        data-tooltip={showMinimap ? 'Ocultar minimapa' : 'Mostrar minimapa'}
+        data-shortcut="M"
+        aria-label={showMinimap ? 'Ocultar minimapa' : 'Mostrar minimapa'}
+        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
           showMinimap
             ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400'
             : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'

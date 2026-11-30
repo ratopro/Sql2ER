@@ -11,7 +11,8 @@ import {
   Clock,
   SlidersHorizontal,
   Settings2,
-  Database
+  Database,
+  Group
 } from 'lucide-react';
 import { TableNode, Column, TableThemeColor, OnDeleteAction, DatabaseItem } from '../types/erd';
 import { TABLE_WIDTH, HEADER_HEIGHT, ROW_HEIGHT, FOOTER_HEIGHT, COL_HEADER_HEIGHT } from '../utils/canvasMath';
@@ -31,6 +32,7 @@ interface TableCardProps {
   fontScale?: number;
   activePopupId?: string | null;
   onSetActivePopup?: (id: string | null) => void;
+  isGroupHighlighted?: boolean;
 }
 
 // Clean SQL types: uuid removed, bigserial removed, jsonf/jsonb removed, varchar without size
@@ -75,6 +77,7 @@ export const TableCard: React.FC<TableCardProps> = ({
   fontScale = 1,
   activePopupId,
   onSetActivePopup,
+  isGroupHighlighted = false,
 }) => {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState(table.name);
@@ -190,6 +193,8 @@ export const TableCard: React.FC<TableCardProps> = ({
       className={`absolute left-0 top-0 bg-white dark:bg-slate-900 rounded-xl shadow-md transition-shadow select-none group border ${
         isSelected
           ? 'ring-2 ring-amber-500 shadow-xl border-amber-500 z-10'
+          : isGroupHighlighted
+          ? 'ring-2 ring-indigo-400/80 shadow-lg border-indigo-400 z-[5]'
           : 'border-slate-200 dark:border-slate-800 hover:shadow-lg'
       }`}
     >
@@ -237,6 +242,16 @@ export const TableCard: React.FC<TableCardProps> = ({
               className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-black/25 text-white/95 shrink-0 max-w-[85px] truncate border border-white/20"
             >
               {currentDb.name}
+            </span>
+          )}
+
+          {/* Grouped Badge */}
+          {table.groupId && (
+            <span
+              title="Elemento agrupado (se mueve junto con el resto del grupo)"
+              className="flex items-center gap-0.5 text-[9px] font-bold px-1 py-0.5 rounded bg-white/20 text-white shrink-0 border border-white/30"
+            >
+              <Group className="w-2.5 h-2.5" />
             </span>
           )}
         </div>

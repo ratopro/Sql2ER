@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Relationship, 
   TableNode, 
@@ -19,6 +19,7 @@ interface ConnectorLineProps {
   onSelect: (e: React.MouseEvent) => void;
   onUpdate: (updated: Relationship, saveToHistory?: boolean) => void;
   onDelete: (id: string) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   fontScale?: number;
   zoom?: number;
   isOpenMenu?: boolean;
@@ -180,6 +181,7 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
   onSelect,
   onUpdate,
   onDelete,
+  onContextMenu,
   fontScale = 1,
   zoom = 1,
   isOpenMenu,
@@ -189,6 +191,10 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
   const [isEditingLabel, setIsEditingLabel] = useState(false);
   const [labelInput, setLabelInput] = useState(relationship.label || '');
   const [isDraggingBadge, setIsDraggingBadge] = useState(false);
+
+  useEffect(() => {
+    setLabelInput(relationship.label || '');
+  }, [relationship.label]);
 
   const isMenuOpen = isOpenMenu !== undefined ? isOpenMenu : showMenu;
   const toggleMenu = () => {
@@ -232,6 +238,7 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
   })();
 
   const handleStartDragPoint = (pointIndex: 1 | 2, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     onSelect(e);
@@ -282,6 +289,7 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
 
   // Drag directly on the relationship text/badge or line curve to move the connection line
   const handleStartDragBadge = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     onSelect(e);
@@ -382,6 +390,7 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
     <g
       className="cursor-pointer group/line"
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       onMouseDown={e => {
         // Prevent clicking anywhere on relation from bubbling to canvas panning
         e.stopPropagation();

@@ -4,7 +4,27 @@ export type CanvasTool = 'select' | 'pan' | 'table' | 'connector' | 'sticky' | '
 
 export type TableThemeColor = 'indigo' | 'purple' | 'emerald' | 'amber' | 'rose' | 'cyan' | 'slate' | 'teal';
 
-export type StickyColor = 'yellow' | 'teal' | 'orange' | 'pink' | 'purple' | 'green';
+export type StickyPresetColor =
+  | 'yellow'
+  | 'amber'
+  | 'orange'
+  | 'coral'
+  | 'rose'
+  | 'pink'
+  | 'green'
+  | 'teal'
+  | 'emerald'
+  | 'cyan'
+  | 'sky'
+  | 'blue'
+  | 'indigo'
+  | 'purple'
+  | 'fuchsia'
+  | 'stone'
+  | 'slate'
+  | 'charcoal';
+
+export type StickyColor = StickyPresetColor | (string & {});
 
 export interface Column {
   id: string;
@@ -33,9 +53,17 @@ export interface DatabaseItem {
   createdAt: string;
 }
 
+export type GroupableNodeType = 'table' | 'sticky' | 'frame';
+
+export interface CanvasSelectionItem {
+  id: string;
+  type: GroupableNodeType;
+}
+
 export interface TableNode {
   id: string;
   databaseId?: string;
+  groupId?: string;
   name: string;
   color: TableThemeColor;
   x: number;
@@ -62,6 +90,8 @@ export interface Relationship {
 
 export interface StickyNode {
   id: string;
+  groupId?: string;
+  title?: string;
   text: string;
   x: number;
   y: number;
@@ -74,6 +104,8 @@ export type FrameBorderStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface FrameNode {
   id: string;
+  databaseId?: string;
+  groupId?: string;
   title: string;
   x: number;
   y: number;
@@ -122,6 +154,16 @@ export interface SchemaStep {
   };
 }
 
+export interface SqlView {
+  id: string;
+  databaseId?: string;
+  name: string;
+  sql: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ERDSchema {
   title: string;
   description?: string;
@@ -130,6 +172,7 @@ export interface ERDSchema {
   activeDatabaseId?: string;
   tables: TableNode[];
   relationships: Relationship[];
+  views?: SqlView[];
   stickies?: StickyNode[];
   frames?: FrameNode[];
   steps?: SchemaStep[];
@@ -140,6 +183,7 @@ export interface HistoryState {
   activeDatabaseId?: string;
   tables: TableNode[];
   relationships: Relationship[];
+  views?: SqlView[];
   stickies: StickyNode[];
   frames: FrameNode[];
   steps: SchemaStep[];

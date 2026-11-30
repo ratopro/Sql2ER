@@ -159,6 +159,29 @@ export function generateSqlDDL(schema: ERDSchema, dialect: SqlDialect = 'postgre
     }
   }
 
+  // Views (Vistas)
+  const views = schema.views || [];
+  if (views.length > 0) {
+    lines.push(`-- ==========================================================`);
+    lines.push(`-- VISTAS (VIEWS)`);
+    lines.push(`-- ==========================================================\n`);
+
+    views.forEach(view => {
+      if (view.description && view.description.trim()) {
+        lines.push(`-- Vista: ${view.name} - ${view.description.trim()}`);
+      } else {
+        lines.push(`-- Vista: ${view.name}`);
+      }
+      const cleanBody = view.sql.trim().replace(/;+\s*$/, '');
+      if (dialect === 'sqlite') {
+        lines.push(`DROP VIEW IF EXISTS ${view.name};`);
+        lines.push(`CREATE VIEW ${view.name} AS\n${cleanBody};\n`);
+      } else {
+        lines.push(`CREATE OR REPLACE VIEW ${view.name} AS\n${cleanBody};\n`);
+      }
+    });
+  }
+
   return lines.join('\n');
 }
 
@@ -230,4 +253,628 @@ export function generateTimelineMigrationSql(steps: SchemaStep[], dialect: SqlDi
 
   return lines.join('\n');
 }
+
+export interface CompleteScriptSection {
+  id: string;
+  kind: 'base' | 'step' | 'canvas_sync' | 'views' | 'data';
+  label: string;
+  sublabel?: string;
+  lineNumber: number;
+  endLineNumber: number;
+  stepIndex?: number;
+  commandCount?: number;
+}
+
+export interface CompleteScriptOptions {
+  dialect?: SqlDialect;
+  upToStepIndex?: number;
+  selectedStepIds?: string[];
+  includeViews?: boolean;
+  includeData?: boolean;
+  tableRows?: Record<string, Record<string, any>[]>;
+}
+
+export interface CompleteScriptResult {
+  sql: string;
+  sections: CompleteScriptSection[];
+  totalLines: number;
+  includedStepsCount: number;
+  totalStepsCount: number;
+  tablesCount: number;
+  migrationsCount: number;
+  viewsCount: number;
+  insertRowsCount: number;
+  targetVersion: string;
+}
+
+function sortTablesTopologically(tables: TableNode[], relationships: Relationship[]): TableNode[] {
+  const tableById = new Map(tables.map(t => [t.id, t]));
+  const inDegree = new Map<string, number>();
+  const childrenMap = new Map<string, string[]>();
+
+  tables.forEach(t => {
+    inDegree.set(t.id, 0);
+    childrenMap.set(t.id, []);
+  });
+
+  relationships.forEach(rel => {
+    if (rel.fromTableId === rel.toTableId) return;
+    if (!tableById.has(rel.fromTableId) || !tableById.has(rel.toTableId)) return;
+    // fromTable holds FK referencing toTable -> toTable must be created first
+    childrenMap.get(rel.toTableId)!.push(rel.fromTableId);
+    inDegree.set(rel.fromTableId, (inDegree.get(rel.fromTableId) || 0) + 1);
+  });
+
+  const queue: TableNode[] = [];
+  tables.forEach(t => {
+    if ((inDegree.get(t.id) || 0) === 0) {
+      queue.push(t);
+    }
+  });
+
+  const result: TableNode[] = [];
+  const visited = new Set<string>();
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (visited.has(curr.id)) continue;
+    visited.add(curr.id);
+    result.push(curr);
+
+    for (const childId of childrenMap.get(curr.id) || []) {
+      const nextDeg = (inDegree.get(childId) || 1) - 1;
+      inDegree.set(childId, nextDeg);
+      if (nextDeg <= 0 && !visited.has(childId)) {
+        const childTable = tableById.get(childId);
+        if (childTable) queue.push(childTable);
+      }
+    }
+  }
+
+  // Append any remaining tables involved in cyclic references
+  tables.forEach(t => {
+    if (!visited.has(t.id)) {
+      result.push(t);
+    }
+  });
+
+  return result;
+}
+
+function formatSqlValue(value: any, dialect: SqlDialect): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'boolean') {
+    if (dialect === 'sqlite') return value ? '1' : '0';
+    return value ? 'TRUE' : 'FALSE';
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : 'NULL';
+  }
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function mapColumnTypeForDialect(col: Column, dialect: SqlDialect): string {
+  let t = (col.type || 'VARCHAR').toUpperCase().trim();
+
+  if (t === 'DECIMAL') {
+    if (col.decimals !== undefined && col.decimals.trim()) {
+      const prec = col.length && col.length.trim() ? col.length.trim() : '10';
+      t = `DECIMAL(${prec}, ${col.decimals.trim()})`;
+    } else if (col.length && col.length.trim()) {
+      t = col.length.includes('(') ? col.length : `DECIMAL(${col.length.trim()})`;
+    } else {
+      t = 'DECIMAL(10, 2)';
+    }
+  } else if (col.length && col.length.trim() && !t.includes('(')) {
+    t = `${t}(${col.length.trim()})`;
+  }
+
+  if (dialect === 'sqlite') {
+    if (t.includes('INT')) return 'INTEGER';
+    if (t.includes('CHAR') || t.includes('TEXT') || t.includes('DATE') || t.includes('TIME')) return 'TEXT';
+    if (t.includes('BOOL')) return 'INTEGER';
+    if (t.includes('DECIMAL') || t.includes('FLOAT') || t.includes('NUMERIC')) return 'REAL';
+    return t;
+  }
+  if (dialect === 'mysql') {
+    if (t === 'BOOLEAN') return 'TINYINT(1)';
+    if (t === 'TIMESTAMP') return 'DATETIME';
+    return t;
+  }
+  if (t === 'DATETIME') return 'TIMESTAMP';
+  return t;
+}
+
+function renderSingleTableCreateSql(
+  table: TableNode,
+  allTables: TableNode[],
+  allRelationships: Relationship[],
+  dialect: SqlDialect
+): string[] {
+  const tableLines: string[] = [];
+  tableLines.push(`-- Tabla: ${table.name}`);
+  tableLines.push(`CREATE TABLE ${table.name} (`);
+
+  const colDefs: string[] = [];
+  const pkCols: string[] = [];
+
+  table.columns.forEach((col: Column) => {
+    let typeStr = mapColumnTypeForDialect(col, dialect);
+
+    if (col.isAutoIncrement || col.modifiers?.includes('AUTO_INCREMENT')) {
+      if (dialect === 'postgres') {
+        if (typeStr.startsWith('BIGINT')) typeStr = 'BIGSERIAL';
+        else if (typeStr.startsWith('INT')) typeStr = 'SERIAL';
+        else typeStr += ' GENERATED ALWAYS AS IDENTITY';
+      } else if (dialect === 'mysql') {
+        typeStr += ' AUTO_INCREMENT';
+      }
+    }
+
+    let def = `  ${col.name} ${typeStr}`;
+
+    if (col.isPK) {
+      pkCols.push(col.name);
+    }
+
+    if (!col.isNullable && !col.isPK) {
+      def += ' NOT NULL';
+    } else if (col.modifiers?.includes('NULL') && !col.isPK) {
+      def += ' NULL';
+    }
+
+    if (col.isUnique && !col.isPK) {
+      def += ' UNIQUE';
+    }
+
+    const relDefault = allRelationships.find(
+      r => r.fromTableId === table.id && r.fromColumnId === col.id
+    )?.defaultValue;
+    const effectiveDefault = (col.defaultValue && col.defaultValue.trim()) || (relDefault && relDefault.trim());
+    if (effectiveDefault) {
+      def += ` DEFAULT ${effectiveDefault}`;
+    }
+
+    colDefs.push(def);
+  });
+
+  if (pkCols.length > 0) {
+    colDefs.push(`  CONSTRAINT pk_${table.name} PRIMARY KEY (${pkCols.join(', ')})`);
+  }
+
+  const tableForeignRels = allRelationships.filter(
+    r => r.fromTableId === table.id && r.fromColumnId && r.toColumnId
+  );
+
+  tableForeignRels.forEach((rel: Relationship) => {
+    const targetTable = allTables.find(t => t.id === rel.toTableId);
+    const fromCol = table.columns.find(c => c.id === rel.fromColumnId);
+    const toCol = targetTable?.columns.find(c => c.id === rel.toColumnId);
+
+    if (targetTable && fromCol && toCol) {
+      const fkConstraintName = `fk_${table.name}_${fromCol.name}`;
+      const deleteAction = rel.onDelete || fromCol.onDelete || 'CASCADE';
+      colDefs.push(
+        `  CONSTRAINT ${fkConstraintName} FOREIGN KEY (${fromCol.name}) REFERENCES ${targetTable.name} (${toCol.name}) ON DELETE ${deleteAction}`
+      );
+    }
+  });
+
+  tableLines.push(colDefs.join(',\n'));
+  tableLines.push(');');
+  tableLines.push('');
+  return tableLines;
+}
+
+/**
+ * Generates the complete chronological SQL script respecting the established timeline steps:
+ * 1. Base schema creation from Step 0 (in FK topological order)
+ * 2. Sequential timeline migrations (Step 1 .. selected step)
+ * 3. Any unversioned direct ERD canvas additions (when viewing up to the latest step)
+ * 4. SQL Views (optional)
+ * 5. Live simulated INSERT INTO data filtered to the columns existing at the selected timeline step (optional)
+ */
+export function generateCompleteTimelineScript(
+  schema: ERDSchema,
+  options: CompleteScriptOptions = {}
+): CompleteScriptResult {
+  const dialect: SqlDialect = options.dialect || 'postgres';
+  const includeViews = options.includeViews !== false;
+  const includeData = options.includeData !== false;
+  const steps = schema.steps || [];
+  const totalStepsCount = steps.length;
+
+  const hasCustomStepSelection = Array.isArray(options.selectedStepIds) && totalStepsCount > 0;
+  const selectedIdSet = hasCustomStepSelection ? new Set(options.selectedStepIds) : null;
+
+  const effectiveEndIndex =
+    totalStepsCount > 0
+      ? Math.max(0, Math.min(options.upToStepIndex ?? totalStepsCount - 1, totalStepsCount - 1))
+      : -1;
+
+  const includedEntries: Array<{ step: SchemaStep; origIdx: number }> = hasCustomStepSelection
+    ? steps
+        .map((step, origIdx) => ({ step, origIdx }))
+        .filter(item => selectedIdSet!.has(item.step.id))
+    : effectiveEndIndex >= 0
+    ? steps.slice(0, effectiveEndIndex + 1).map((step, origIdx) => ({ step, origIdx }))
+    : [];
+
+  const includedSteps = includedEntries.map(e => e.step);
+  const lastIncludedEntry =
+    includedEntries.length > 0 ? includedEntries[includedEntries.length - 1] : undefined;
+  const targetStep = lastIncludedEntry?.step;
+  const targetVersion = targetStep?.version || 'v1.0';
+  const isAtLatestStep =
+    totalStepsCount === 0 ||
+    (hasCustomStepSelection
+      ? selectedIdSet!.has(steps[totalStepsCount - 1].id)
+      : effectiveEndIndex === totalStepsCount - 1);
+
+  const lines: string[] = [];
+  const sections: CompleteScriptSection[] = [];
+
+  const pushBlock = (blockLines: string[]) => {
+    for (const l of blockLines) {
+      const split = l.split('\n');
+      for (const s of split) {
+        if (s === '' && lines.length > 0 && lines[lines.length - 1] === '') {
+          continue;
+        }
+        lines.push(s);
+      }
+    }
+  };
+
+  const timelineSummaryText =
+    totalStepsCount === 0
+      ? 'Esquema actual (sin pasos de línea de tiempo)'
+      : includedSteps.length === 0
+      ? 'Ningún paso de línea de tiempo seleccionado'
+      : hasCustomStepSelection
+      ? `${includedSteps.map(s => `Paso ${s.stepNumber} (${s.version})`).join(', ')} [${includedSteps.length} de ${totalStepsCount} pasos]`
+      : `Paso ${includedSteps[0].stepNumber} (${includedSteps[0].version}) → Paso ${targetStep!.stepNumber} (${targetStep!.version}) [${includedSteps.length} de ${totalStepsCount} pasos]`;
+
+  // Document Header
+  pushBlock([
+    `-- ==========================================================================`,
+    `-- SCRIPT SQL COMPLETO — ${schema.title || 'Proyecto Relatia'}`,
+    `-- Dialecto: ${dialect.toUpperCase()}`,
+    `-- Línea de tiempo: ${timelineSummaryText}`,
+    `-- Generado: ${new Date().toLocaleString('es-ES')}`,
+    `-- ==========================================================================`,
+    ``,
+  ]);
+
+  const trimTrailingBlanksAfter = (minLen: number) => {
+    while (lines.length > minLen && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+  };
+
+  // 1. Base Schema (Paso 0 or current schema if no steps)
+  const step0 = steps[0];
+  const shouldIncludeBaseStep =
+    totalStepsCount === 0 ||
+    (hasCustomStepSelection ? !!step0 && selectedIdSet!.has(step0.id) : includedSteps.length > 0);
+
+  const baseTablesRaw = step0 ? step0.schemaSnapshot.tables : schema.tables;
+  const baseRelsRaw = step0 ? step0.schemaSnapshot.relationships : schema.relationships;
+  const baseTables = sortTablesTopologically(baseTablesRaw, baseRelsRaw);
+
+  if (shouldIncludeBaseStep) {
+    const baseStartLine = lines.length + 1;
+
+    pushBlock([
+      `-- --------------------------------------------------------------------------`,
+      step0
+        ? `-- PASO ${step0.stepNumber} (${step0.version}): ${step0.title}`
+        : `-- ESQUEMA INICIAL (CREATE TABLE)`,
+      ...(step0?.createdAt ? [`-- Fecha: ${step0.createdAt}`] : []),
+      ...(step0?.description ? [`-- Descripción: ${step0.description}`] : []),
+      `-- --------------------------------------------------------------------------`,
+      ``,
+    ]);
+
+    const databases = schema.databases || [];
+    if (databases.length > 0) {
+      databases.forEach(db => {
+        const dbTables = baseTables.filter(t => t.databaseId === db.id);
+        if (dbTables.length === 0) return;
+
+        pushBlock([`-- Base de datos: ${db.name}`]);
+        if (dialect === 'mysql') {
+          pushBlock([`CREATE DATABASE IF NOT EXISTS \`${db.name}\`;`, `USE \`${db.name}\`;`, ``]);
+        } else if (dialect === 'postgres') {
+          pushBlock([`-- CREATE DATABASE "${db.name}";`, `-- \\connect "${db.name}";`, ``]);
+        } else {
+          pushBlock([``]);
+        }
+
+        dbTables.forEach(table => {
+          pushBlock(renderSingleTableCreateSql(table, baseTables, baseRelsRaw, dialect));
+        });
+      });
+
+      const unassigned = baseTables.filter(
+        t => !t.databaseId || !databases.some(d => d.id === t.databaseId)
+      );
+      if (unassigned.length > 0) {
+        pushBlock([`-- Tablas generales`, ``]);
+        unassigned.forEach(table => {
+          pushBlock(renderSingleTableCreateSql(table, baseTables, baseRelsRaw, dialect));
+        });
+      }
+    } else {
+      baseTables.forEach(table => {
+        pushBlock(renderSingleTableCreateSql(table, baseTables, baseRelsRaw, dialect));
+      });
+    }
+
+    trimTrailingBlanksAfter(baseStartLine);
+    pushBlock([
+      step0
+        ? `-- ── FIN PASO ${step0.stepNumber} (${step0.version}): ${step0.title} ──`
+        : `-- ── FIN ESQUEMA INICIAL ──`,
+    ]);
+    const baseEndLine = lines.length;
+    sections.push({
+      id: step0 ? step0.id : 'base_schema',
+      kind: 'base',
+      label: step0 ? `Paso ${step0.stepNumber} · ${step0.version}` : 'Esquema base',
+      sublabel: step0 ? step0.title : 'Creación de tablas',
+      lineNumber: baseStartLine,
+      endLineNumber: baseEndLine,
+      stepIndex: 0,
+      commandCount: baseTables.length,
+    });
+    pushBlock(['']);
+  }
+
+  // 2. Timeline Evolution Steps (Step 1 .. N among selected steps)
+  let migrationsCount = 0;
+
+  for (const { step, origIdx } of includedEntries) {
+    if (origIdx === 0) continue;
+    const prevStep = steps[origIdx - 1];
+    const stepStartLine = lines.length + 1;
+
+    pushBlock([
+      `-- ==========================================================================`,
+      `-- PASO ${step.stepNumber} (${step.version}): ${step.title}`,
+      ...(step.createdAt ? [`-- Fecha: ${step.createdAt}`] : []),
+      ...(step.description ? [`-- Descripción: ${step.description}`] : []),
+      `-- ==========================================================================`,
+      ``,
+    ]);
+
+    if (step.commands.length > 0) {
+      step.commands.forEach(cmd => {
+        migrationsCount += 1;
+        pushBlock([
+          `-- ${cmd.description || cmd.type}`,
+          generateCommandSql(cmd, dialect),
+          ``,
+        ]);
+      });
+    } else if (prevStep) {
+      // Fallback: derive structural diff if a step snapshot changed without explicit commands
+      const prevTableNames = new Set(prevStep.schemaSnapshot.tables.map(t => t.name.toLowerCase()));
+      const addedTables = step.schemaSnapshot.tables.filter(
+        t => !prevTableNames.has(t.name.toLowerCase())
+      );
+      if (addedTables.length > 0) {
+        addedTables.forEach(tbl => {
+          migrationsCount += 1;
+          pushBlock(
+            renderSingleTableCreateSql(
+              tbl,
+              step.schemaSnapshot.tables,
+              step.schemaSnapshot.relationships,
+              dialect
+            )
+          );
+        });
+      } else {
+        pushBlock([`-- Sin comandos DDL adicionales registrados en este paso.`, ``]);
+      }
+    }
+
+    trimTrailingBlanksAfter(stepStartLine);
+    pushBlock([`-- ── FIN PASO ${step.stepNumber} (${step.version}): ${step.title} ──`]);
+    const stepEndLine = lines.length;
+    sections.push({
+      id: step.id,
+      kind: 'step',
+      label: `Paso ${step.stepNumber} · ${step.version}`,
+      sublabel: step.title,
+      lineNumber: stepStartLine,
+      endLineNumber: stepEndLine,
+      stepIndex: origIdx,
+      commandCount: step.commands.length,
+    });
+    pushBlock(['']);
+  }
+
+  // 3. Direct unversioned diagram additions (when viewing up to the latest timeline step)
+  const finalStepTables = targetStep ? targetStep.schemaSnapshot.tables : baseTables;
+  if (isAtLatestStep && targetStep) {
+    const snapTableMap = new Map(finalStepTables.map(t => [t.name.toLowerCase(), t]));
+    const extraTables = sortTablesTopologically(
+      schema.tables.filter(t => !snapTableMap.has(t.name.toLowerCase())),
+      schema.relationships
+    );
+
+    const extraColumns: Array<{ tableName: string; col: Column }> = [];
+    schema.tables.forEach(tbl => {
+      const snapTbl = snapTableMap.get(tbl.name.toLowerCase());
+      if (!snapTbl) return;
+      const snapCols = new Set(snapTbl.columns.map(c => c.name.toLowerCase()));
+      tbl.columns.forEach(col => {
+        if (!snapCols.has(col.name.toLowerCase())) {
+          extraColumns.push({ tableName: tbl.name, col });
+        }
+      });
+    });
+
+    if (extraTables.length > 0 || extraColumns.length > 0) {
+      const syncStartLine = lines.length + 1;
+
+      pushBlock([
+        `-- ==========================================================================`,
+        `-- CAMBIOS DIRECTOS EN EL DIAGRAMA (POSTERIORES AL PASO ${targetStep.stepNumber})`,
+        `-- ==========================================================================`,
+        ``,
+      ]);
+
+      extraTables.forEach(tbl => {
+        migrationsCount += 1;
+        pushBlock(renderSingleTableCreateSql(tbl, schema.tables, schema.relationships, dialect));
+      });
+
+      extraColumns.forEach(({ tableName, col }) => {
+        migrationsCount += 1;
+        const typeStr = mapColumnTypeForDialect(col, dialect);
+        let stmt = `ALTER TABLE ${tableName} ADD COLUMN ${col.name} ${typeStr}`;
+        if (!col.isNullable && !col.isPK) stmt += ' NOT NULL';
+        if (col.defaultValue && col.defaultValue.trim()) stmt += ` DEFAULT ${col.defaultValue.trim()}`;
+        stmt += ';';
+        pushBlock([`-- Nueva columna añadida en el diagrama a ${tableName}`, stmt, ``]);
+      });
+
+      trimTrailingBlanksAfter(syncStartLine);
+      pushBlock([`-- ── FIN CAMBIOS DIRECTOS EN EL DIAGRAMA ──`]);
+      const syncEndLine = lines.length;
+      sections.push({
+        id: 'canvas_sync',
+        kind: 'canvas_sync',
+        label: 'Cambios en diagrama',
+        sublabel: 'Ajustes recientes sin paso',
+        lineNumber: syncStartLine,
+        endLineNumber: syncEndLine,
+        commandCount: extraTables.length + extraColumns.length,
+      });
+      pushBlock(['']);
+    }
+  }
+
+  // 4. SQL Views
+  const viewsList = includeViews ? schema.views || [] : [];
+  if (viewsList.length > 0) {
+    const viewsStartLine = lines.length + 1;
+
+    pushBlock([
+      `-- ==========================================================================`,
+      `-- VISTAS SQL (${viewsList.length})`,
+      `-- ==========================================================================`,
+      ``,
+    ]);
+
+    viewsList.forEach(view => {
+      pushBlock([
+        view.description && view.description.trim()
+          ? `-- Vista: ${view.name} — ${view.description.trim()}`
+          : `-- Vista: ${view.name}`,
+      ]);
+      const cleanBody = view.sql.trim().replace(/;+\s*$/, '');
+      if (dialect === 'sqlite') {
+        pushBlock([`DROP VIEW IF EXISTS ${view.name};`, `CREATE VIEW ${view.name} AS`, `${cleanBody};`, ``]);
+      } else {
+        pushBlock([`CREATE OR REPLACE VIEW ${view.name} AS`, `${cleanBody};`, ``]);
+      }
+    });
+
+    trimTrailingBlanksAfter(viewsStartLine);
+    pushBlock([`-- ── FIN VISTAS SQL (${viewsList.length}) ──`]);
+    const viewsEndLine = lines.length;
+    sections.push({
+      id: 'sql_views',
+      kind: 'views',
+      label: 'Vistas SQL',
+      sublabel: `${viewsList.length} ${viewsList.length === 1 ? 'vista' : 'vistas'}`,
+      lineNumber: viewsStartLine,
+      endLineNumber: viewsEndLine,
+      commandCount: viewsList.length,
+    });
+    pushBlock(['']);
+  }
+
+  // 5. Simulated Live Data (INSERT INTO statements matching active timeline columns)
+  let insertRowsCount = 0;
+  const effectiveTablesAtPoint = isAtLatestStep
+    ? schema.tables
+    : targetStep?.schemaSnapshot.tables || schema.tables;
+  const effectiveRelsAtPoint = isAtLatestStep
+    ? schema.relationships
+    : targetStep?.schemaSnapshot.relationships || schema.relationships;
+
+  if (includeData && options.tableRows) {
+    const orderedDataTables = sortTablesTopologically(effectiveTablesAtPoint, effectiveRelsAtPoint);
+    const dataLines: string[] = [];
+
+    orderedDataTables.forEach(tbl => {
+      const rows =
+        options.tableRows?.[tbl.name] ||
+        options.tableRows?.[tbl.name.toLowerCase()] ||
+        [];
+      if (rows.length === 0) return;
+
+      const validColNames = tbl.columns.map(c => c.name);
+      if (validColNames.length === 0) return;
+
+      dataLines.push(`-- Datos iniciales / simulados de '${tbl.name}' (${rows.length} filas)`);
+      rows.forEach(row => {
+        const presentCols = validColNames.filter(c => Object.prototype.hasOwnProperty.call(row, c));
+        if (presentCols.length === 0) return;
+        const colsSql = presentCols.join(', ');
+        const valsSql = presentCols.map(c => formatSqlValue(row[c], dialect)).join(', ');
+        dataLines.push(`INSERT INTO ${tbl.name} (${colsSql}) VALUES (${valsSql});`);
+        insertRowsCount += 1;
+      });
+      dataLines.push('');
+    });
+
+    if (insertRowsCount > 0) {
+      const dataStartLine = lines.length + 1;
+
+      pushBlock([
+        `-- ==========================================================================`,
+        `-- DATOS DE LA SIMULACIÓN (${insertRowsCount} REGISTROS)`,
+        `-- ==========================================================================`,
+        ``,
+        ...dataLines,
+      ]);
+
+      trimTrailingBlanksAfter(dataStartLine);
+      pushBlock([`-- ── FIN DATOS DE LA SIMULACIÓN (${insertRowsCount} REGISTROS) ──`]);
+      const dataEndLine = lines.length;
+      sections.push({
+        id: 'sim_data',
+        kind: 'data',
+        label: 'Datos simulados',
+        sublabel: `${insertRowsCount} filas INSERT`,
+        lineNumber: dataStartLine,
+        endLineNumber: dataEndLine,
+        commandCount: insertRowsCount,
+      });
+      pushBlock(['']);
+    }
+  }
+
+  const sql = lines.join('\n').trimEnd() + '\n';
+
+  return {
+    sql,
+    sections,
+    totalLines: sql.split('\n').length,
+    includedStepsCount: includedSteps.length,
+    totalStepsCount,
+    tablesCount: effectiveTablesAtPoint.length,
+    migrationsCount,
+    viewsCount: viewsList.length,
+    insertRowsCount,
+    targetVersion,
+  };
+}
+
 

@@ -1,9 +1,10 @@
-import { TableNode, Column, Relationship, OnDeleteAction, TableThemeColor } from '../types/erd';
+import { TableNode, Column, Relationship, OnDeleteAction, TableThemeColor, SqlView } from '../types/erd';
 import { TABLE_WIDTH } from './canvasMath';
 
 export interface SqlParseResult {
   tables: TableNode[];
   relationships: Relationship[];
+  views: SqlView[];
   errors: string[];
   warnings: string[];
 }
@@ -100,6 +101,7 @@ function extractOnDelete(str: string): OnDeleteAction | undefined {
 export function parseSqlDdl(rawSql: string): SqlParseResult {
   const tables: TableNode[] = [];
   const relationships: Relationship[] = [];
+  const views: SqlView[] = [];
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -375,13 +377,34 @@ export function parseSqlDdl(rawSql: string): SqlParseResult {
     t.y = START_Y + rowIndex * SPACING_Y;
   });
 
-  if (tables.length === 0) {
-    errors.push('No se detectaron sentencias CREATE TABLE válidas en el código SQL.');
+  // 5. Parse CREATE [OR REPLACE] VIEW [IF NOT EXISTS] statements
+  const createViewRegex = /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW(?:\s+IF\s+NOT\s+EXISTS)?\s+([`"\[]?\w+[`"\]]?(?:\.[`"\[]?\w+[`"\]]?)?)\s+AS\s+([\s\S]*?)(?:;|$)/gi;
+  let viewMatch: RegExpExecArray | null;
+  const nowIso = new Date().toISOString();
+  while ((viewMatch = createViewRegex.exec(cleaned)) !== null) {
+    const rawViewName = viewMatch[1].split('.').pop() || '';
+    const viewName = cleanIdentifier(rawViewName).toLowerCase();
+    const viewBody = viewMatch[2].trim();
+    if (!viewName || !viewBody) continue;
+    if (!views.some(v => v.name.toLowerCase() === viewName)) {
+      views.push({
+        id: `view_${viewName}_${Math.random().toString(36).slice(2, 7)}`,
+        name: viewName,
+        sql: viewBody,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  if (tables.length === 0 && views.length === 0) {
+    errors.push('No se detectaron sentencias CREATE TABLE ni CREATE VIEW válidas en el código SQL.');
   }
 
   return {
     tables,
     relationships,
+    views,
     errors,
     warnings,
   };

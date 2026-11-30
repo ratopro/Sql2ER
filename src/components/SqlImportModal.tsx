@@ -12,13 +12,13 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
-import { TableNode, Relationship } from '../types/erd';
+import { TableNode, Relationship, SqlView } from '../types/erd';
 import { parseSqlDdl } from '../utils/sqlParser';
 
 interface SqlImportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImport: (tables: TableNode[], relationships: Relationship[], mode: 'replace' | 'append') => void;
+  onImport: (tables: TableNode[], relationships: Relationship[], mode: 'replace' | 'append', views?: SqlView[]) => void;
 }
 
 const SAMPLE_SQL_ECOMMERCE = `-- Esquema E-Commerce con restricciones ON DELETE
@@ -149,7 +149,7 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
   // Parse on the fly to give instant feedback
   const parseResult = useMemo(() => {
     if (!sqlCode.trim()) {
-      return { tables: [], relationships: [], errors: [], warnings: [] };
+      return { tables: [], relationships: [], views: [], errors: [], warnings: [] };
     }
     return parseSqlDdl(sqlCode);
   }, [sqlCode]);
@@ -157,8 +157,8 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
   if (!isOpen) return null;
 
   const handleApply = () => {
-    if (parseResult.tables.length === 0) return;
-    onImport(parseResult.tables, parseResult.relationships, importMode);
+    if (parseResult.tables.length === 0 && parseResult.views.length === 0) return;
+    onImport(parseResult.tables, parseResult.relationships, importMode, parseResult.views);
     onClose();
   };
 
@@ -166,7 +166,7 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm select-none">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-4xl h-[86vh] max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
@@ -247,8 +247,9 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
             <textarea
               value={sqlCode}
               onChange={e => setSqlCode(e.target.value)}
+              wrap="off"
               placeholder="CREATE TABLE usuarios (&#10;  id INT PRIMARY KEY AUTO_INCREMENT,&#10;  nombre VARCHAR(100) NOT NULL,&#10;  email VARCHAR(255) UNIQUE&#10;);&#10;&#10;CREATE TABLE pedidos (&#10;  id INT PRIMARY KEY,&#10;  usuario_id INT,&#10;  FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE&#10;);"
-              className="flex-1 w-full p-3 font-mono text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 outline-none focus:ring-2 focus:ring-amber-500 resize-none overflow-y-auto leading-relaxed select-text"
+              className="flex-1 min-h-0 w-full p-3 font-mono text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 outline-none focus:ring-2 focus:ring-amber-500 resize-none overflow-scroll whitespace-pre leading-relaxed select-text code-scrollbar-light"
               spellCheck={false}
             />
           </div>
@@ -310,6 +311,30 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
                 </div>
               )}
 
+              {/* Detected Views Preview */}
+              {parseResult.views.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 block">
+                    Vistas Detectadas ({parseResult.views.length}):
+                  </span>
+                  <div className="max-h-24 overflow-y-auto space-y-1 pr-1">
+                    {parseResult.views.map(v => (
+                      <div
+                        key={v.id}
+                        className="px-2 py-1 rounded-lg bg-violet-50/60 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/60 flex items-center justify-between text-xs"
+                      >
+                        <span className="font-mono font-bold text-violet-800 dark:text-violet-200 truncate">
+                          {v.name}
+                        </span>
+                        <span className="text-[10px] text-violet-500 font-mono shrink-0">
+                          VIEW
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Warnings or Errors */}
               {parseResult.errors.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-400 text-xs flex items-start gap-2">
@@ -358,7 +383,7 @@ export const SqlImportModal: React.FC<SqlImportModalProps> = ({
             <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2">
               <button
                 type="button"
-                disabled={parseResult.tables.length === 0}
+                disabled={parseResult.tables.length === 0 && parseResult.views.length === 0}
                 onClick={handleApply}
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-slate-900 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400 hover:bg-slate-800 disabled:opacity-40 rounded-xl shadow-md transition-all cursor-pointer"
               >

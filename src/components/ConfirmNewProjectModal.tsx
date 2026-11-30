@@ -3,6 +3,7 @@ import { AlertCircle, PlusCircle, Save, X } from 'lucide-react';
 
 interface ConfirmNewProjectModalProps {
   isOpen: boolean;
+  actionType?: 'new' | 'close';
   onClose: () => void;
   onSaveAndCreateNew: () => void;
   onDiscardAndCreateNew: () => void;
@@ -10,11 +11,14 @@ interface ConfirmNewProjectModalProps {
 
 export const ConfirmNewProjectModal: React.FC<ConfirmNewProjectModalProps> = ({
   isOpen,
+  actionType = 'new',
   onClose,
   onSaveAndCreateNew,
   onDiscardAndCreateNew,
 }) => {
   if (!isOpen) return null;
+
+  const isClosing = actionType === 'close';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm select-none">
@@ -46,7 +50,9 @@ export const ConfirmNewProjectModal: React.FC<ConfirmNewProjectModalProps> = ({
         {/* Body */}
         <div className="p-6 space-y-3">
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Si continúas sin guardar, se perderán las tablas, relaciones y pasos creados en este proyecto. ¿Qué deseas hacer?
+            {isClosing
+              ? 'Si cierras el proyecto sin guardar, se perderán los cambios recientes en tablas, relaciones y pasos. ¿Qué deseas hacer?'
+              : 'Si continúas sin guardar, se perderán las tablas, relaciones y pasos creados en este proyecto. ¿Qué deseas hacer?'}
           </p>
 
           <div className="flex flex-col gap-2 pt-2">
@@ -56,7 +62,7 @@ export const ConfirmNewProjectModal: React.FC<ConfirmNewProjectModalProps> = ({
               className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400 hover:bg-slate-800 rounded-xl shadow-sm transition-all"
             >
               <Save className="w-4 h-4" />
-              <span>Guardar Proyecto y Crear Nuevo</span>
+              <span>{isClosing ? 'Guardar Proyecto y Cerrar' : 'Guardar Proyecto y Crear Nuevo'}</span>
             </button>
 
             <button
@@ -64,7 +70,7 @@ export const ConfirmNewProjectModal: React.FC<ConfirmNewProjectModalProps> = ({
               onClick={onDiscardAndCreateNew}
               className="w-full flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
             >
-              <span>Descartar Cambios y Comenzar Nuevo</span>
+              <span>{isClosing ? 'Descartar Cambios y Cerrar Proyecto' : 'Descartar Cambios y Comenzar Nuevo'}</span>
             </button>
 
             <button
